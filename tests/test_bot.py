@@ -78,16 +78,16 @@ class TestBotLogic(unittest.TestCase):
         self.assertAlmostEqual(self.bot._round_qty(1.2355), 1.236)
 
     def test_market_order(self):
-        self.bot._market_order("BUY", 0.5, False)
+        self.bot._market_order("BUY", 0.5002, False) # 0.5002 -> 0.500
         self.mock_client.futures_create_order.assert_called_with(
-            symbol="BTCUSDT", side="BUY", type="MARKET", quantity=0.5, reduceOnly=False
+            symbol="BTCUSDT", side="BUY", type="MARKET", quantity="0.500", reduceOnly=False
         )
 
     def test_limit_reduce_only(self):
-        self.bot._limit_reduce_only("SELL", 0.5, 50000.123)
+        self.bot._limit_reduce_only("SELL", 0.5006, 50000.123)
         self.mock_client.futures_create_order.assert_called_with(
             symbol="BTCUSDT", side="SELL", type="LIMIT", timeInForce="GTC",
-            quantity=0.5, price="50000.10", reduceOnly=True
+            quantity="0.501", price="50000.10", reduceOnly=True
         )
 
     def test_stop_market_close_position(self):
