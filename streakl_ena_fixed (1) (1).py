@@ -131,6 +131,7 @@ class TwoMARunnerBot:
         self.symbol_info = None
         self.tick_size = None
         self.step_size = None
+        self.qty_precision = None
 
         # permissions (MA-touch resets these)
         self.can_open_long = True
@@ -171,6 +172,18 @@ class TwoMARunnerBot:
             if f["filterType"] == "LOT_SIZE":
                 self.step_size = float(f["stepSize"])
 
+        if self.step_size:
+            # simple logic: count decimals in step_size string
+            # e.g. "0.001" -> 3 decimals. "1" -> 0.
+            # Convert to formatted string to avoid scientific notation
+            s = f"{self.step_size:.8f}".rstrip("0")
+            if "." in s:
+                self.qty_precision = len(s.split(".")[1])
+            else:
+                self.qty_precision = 0
+        else:
+            self.qty_precision = 3 # default fallback
+
         # margin type
         try:
             self.client.futures_change_margin_type(symbol=self.cfg.symbol, marginType=self.cfg.margin_type)
@@ -199,6 +212,12 @@ class TwoMARunnerBot:
             return float(q)
         return round(q / self.step_size) * self.step_size
 
+    def _format_qty(self, q: float) -> str:
+        q = self._round_qty(q)
+        if self.qty_precision is None:
+            return str(q)
+        return f"{q:.{self.qty_precision}f}"
+
     # ---- Binance position / orders ----
     def _get_position_amt(self) -> float:
         positions = self.client.futures_position_information(symbol=self.cfg.symbol)
@@ -208,7 +227,7 @@ class TwoMARunnerBot:
         return 0.0
 
     def _cancel_order(self, order_id: int):
-        """Cancel a specific order"""
+        """Cancel a specific regular order"""
         if self.cfg.dry_run:
             log.info(f"[DRY] cancel_order {order_id}")
             return
@@ -219,40 +238,56 @@ class TwoMARunnerBot:
         except BinanceAPIException as e:
             log.warning(f"Cancel order {order_id} failed: {e}")
 
+    def _cancel_algo_order(self, algo_id: int):
+        """Cancel a specific algo order"""
+        if self.cfg.dry_run:
+            log.info(f"[DRY] cancel_algo_order {algo_id}")
+            return
+        if algo_id is None or algo_id < 0:
+            return
+        try:
+            self.client.futures_cancel_algo_order(symbol=self.cfg.symbol, algoId=algo_id)
+        except BinanceAPIException as e:
+            log.warning(f"Cancel algo order {algo_id} failed: {e}")
+
     def _cancel_all_orders(self):
         if self.cfg.dry_run:
             log.info("[DRY] cancel_all_open_orders")
             return
         try:
             self.client.futures_cancel_all_open_orders(symbol=self.cfg.symbol)
+            self.client.futures_cancel_all_algo_open_orders(symbol=self.cfg.symbol)
         except BinanceAPIException as e:
             log.warning(f"Cancel all orders failed: {e}")
 
     def _market_order(self, side: str, qty: float, reduce_only: bool):
-        qty = self._round_qty(qty)
-        if qty <= 0:
+        # We need to round qty but also format it to string to avoid float precision issues
+        qty_str = self._format_qty(qty)
+        qty_val = float(qty_str) # for check
+        if qty_val <= 0:
             return None
         if self.cfg.dry_run:
-            log.info(f"[DRY] MARKET {side} qty={qty} reduceOnly={reduce_only}")
+            log.info(f"[DRY] MARKET {side} qty={qty_str} reduceOnly={reduce_only}")
             return {"orderId": -1}
 
         return self.client.futures_create_order(
             symbol=self.cfg.symbol,
             side=side,
             type="MARKET",
-            quantity=qty,
+            quantity=qty_str,
             reduceOnly=reduce_only
         )
 
     def _limit_reduce_only(self, side: str, qty: float, price: float) -> Optional[int]:
-        qty = self._round_qty(qty)
+        qty_str = self._format_qty(qty)
+        qty_val = float(qty_str)
         price = self._round_price(price)
-        if qty <= 0:
+        if qty_val <= 0:
             return None
 
         if self.cfg.dry_run:
             self._dry_run_order_counter -= 1
-            log.info(f"[DRY] LIMIT {side} qty={qty} price={price} reduceOnly=True -> ID={self._dry_run_order_counter}")
+            log.info(f"[DRY] LIMIT {side} qty={qty_str} price={price} reduceOnly=True -> ID={self._dry_run_order_counter}")
             return self._dry_run_order_counter
 
         o = self.client.futures_create_order(
@@ -260,7 +295,7 @@ class TwoMARunnerBot:
             side=side,
             type="LIMIT",
             timeInForce="GTC",
-            quantity=qty,
+            quantity=qty_str,
             price=f"{price:.{self.symbol_info['pricePrecision']}f}",
             reduceOnly=True
         )
@@ -273,16 +308,21 @@ class TwoMARunnerBot:
             log.info(f"[DRY] STOP_MARKET {side} stopPrice={stop_price} closePosition=True -> ID={self._dry_run_order_counter}")
             return self._dry_run_order_counter
 
-        o = self.client.futures_create_order(
+        # Must use Algo Order endpoint for STOP_MARKET
+        o = self.client.futures_create_algo_order(
             symbol=self.cfg.symbol,
             side=side,
-            type="STOP",
-            timeInForce="GTC",
-            stopPrice=f"{stop_price:.{self.symbol_info['pricePrecision']}f}",
+            type="STOP_MARKET",
+            algoType="CONDITIONAL",
+            triggerPrice=f"{stop_price:.{self.symbol_info['pricePrecision']}f}",
             closePosition=True,
             workingType="MARK_PRICE"
         )
-        return int(o["orderId"])
+        # Algo orders return 'algoId', not 'orderId' immediately if it's pending?
+        # Response example: {"algoId": ..., "clientAlgoId": ...}
+        # We need to return an ID. standard logic uses int(o["orderId"]).
+        # Check response structure.
+        return int(o.get("algoId") or o.get("orderId") or 0)
 
     def _order_status(self, order_id: int) -> Optional[str]:
         if order_id is None or order_id < 0:
@@ -744,7 +784,7 @@ class TwoMARunnerBot:
             if should_update:
                 try:
                     # Cancel only the old stop order
-                    self._cancel_order(self.pos.stop_order_id)
+                    self._cancel_algo_order(self.pos.stop_order_id)
                     
                     # Place new stop
                     stop_side = "SELL" if self.pos.side == "LONG" else "BUY"
