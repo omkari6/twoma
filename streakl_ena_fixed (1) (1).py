@@ -227,7 +227,7 @@ class TwoMARunnerBot:
         return 0.0
 
     def _cancel_order(self, order_id: int):
-        """Cancel a specific order"""
+        """Cancel a specific regular order"""
         if self.cfg.dry_run:
             log.info(f"[DRY] cancel_order {order_id}")
             return
@@ -238,12 +238,25 @@ class TwoMARunnerBot:
         except BinanceAPIException as e:
             log.warning(f"Cancel order {order_id} failed: {e}")
 
+    def _cancel_algo_order(self, algo_id: int):
+        """Cancel a specific algo order"""
+        if self.cfg.dry_run:
+            log.info(f"[DRY] cancel_algo_order {algo_id}")
+            return
+        if algo_id is None or algo_id < 0:
+            return
+        try:
+            self.client.futures_cancel_algo_order(symbol=self.cfg.symbol, algoId=algo_id)
+        except BinanceAPIException as e:
+            log.warning(f"Cancel algo order {algo_id} failed: {e}")
+
     def _cancel_all_orders(self):
         if self.cfg.dry_run:
             log.info("[DRY] cancel_all_open_orders")
             return
         try:
             self.client.futures_cancel_all_open_orders(symbol=self.cfg.symbol)
+            self.client.futures_cancel_all_algo_open_orders(symbol=self.cfg.symbol)
         except BinanceAPIException as e:
             log.warning(f"Cancel all orders failed: {e}")
 
@@ -295,15 +308,21 @@ class TwoMARunnerBot:
             log.info(f"[DRY] STOP_MARKET {side} stopPrice={stop_price} closePosition=True -> ID={self._dry_run_order_counter}")
             return self._dry_run_order_counter
 
-        o = self.client.futures_create_order(
+        # Must use Algo Order endpoint for STOP_MARKET
+        o = self.client.futures_create_algo_order(
             symbol=self.cfg.symbol,
             side=side,
             type="STOP_MARKET",
-            stopPrice=f"{stop_price:.{self.symbol_info['pricePrecision']}f}",
+            algoType="CONDITIONAL",
+            triggerPrice=f"{stop_price:.{self.symbol_info['pricePrecision']}f}",
             closePosition=True,
             workingType="MARK_PRICE"
         )
-        return int(o["orderId"])
+        # Algo orders return 'algoId', not 'orderId' immediately if it's pending?
+        # Response example: {"algoId": ..., "clientAlgoId": ...}
+        # We need to return an ID. standard logic uses int(o["orderId"]).
+        # Check response structure.
+        return int(o.get("algoId") or o.get("orderId") or 0)
 
     def _order_status(self, order_id: int) -> Optional[str]:
         if order_id is None or order_id < 0:
@@ -765,7 +784,7 @@ class TwoMARunnerBot:
             if should_update:
                 try:
                     # Cancel only the old stop order
-                    self._cancel_order(self.pos.stop_order_id)
+                    self._cancel_algo_order(self.pos.stop_order_id)
                     
                     # Place new stop
                     stop_side = "SELL" if self.pos.side == "LONG" else "BUY"

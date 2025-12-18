@@ -92,9 +92,9 @@ class TestBotLogic(unittest.TestCase):
 
     def test_stop_market_close_position(self):
         self.bot._stop_market_close_position("SELL", 49000.0)
-        self.mock_client.futures_create_order.assert_called_with(
-            symbol="BTCUSDT", side="SELL", type="STOP_MARKET",
-            stopPrice="49000.00", closePosition=True, workingType="MARK_PRICE"
+        self.mock_client.futures_create_algo_order.assert_called_with(
+            symbol="BTCUSDT", side="SELL", type="STOP_MARKET", algoType="CONDITIONAL",
+            triggerPrice="49000.00", closePosition=True, workingType="MARK_PRICE"
         )
 
     def test_load_save_state(self):
