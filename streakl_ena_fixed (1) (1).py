@@ -299,7 +299,6 @@ class TwoMARunnerBot:
             symbol=self.cfg.symbol,
             side=side,
             type="STOP_MARKET",
-            timeInForce="GTC",
             stopPrice=f"{stop_price:.{self.symbol_info['pricePrecision']}f}",
             closePosition=True,
             workingType="MARK_PRICE"
