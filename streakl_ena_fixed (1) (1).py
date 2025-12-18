@@ -276,7 +276,7 @@ class TwoMARunnerBot:
         o = self.client.futures_create_order(
             symbol=self.cfg.symbol,
             side=side,
-            type="STOP",
+            type="STOP_MARKET",
             timeInForce="GTC",
             stopPrice=f"{stop_price:.{self.symbol_info['pricePrecision']}f}",
             closePosition=True,
